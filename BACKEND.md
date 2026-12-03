@@ -110,7 +110,7 @@ Pacote base: `com.dactilokids.api`.
 - `PUT /{recurso}/{id}` e `PATCH /{recurso}/{id}` → `200` com objeto atualizado.
 - `DELETE /{recurso}/{id}` → `204` sem corpo.
 - IDs são **`number`** (BigInteger/BigDecimal no JSON via `Long`), nunca UUID, nunca string.
-- Novo id = `MAX(id) + 1` (equivalente ao json-server). Use `BIGSERIAL` e avance a sequence no seed.
+- Novo id vem de `BIGSERIAL` (numérico, crescente). A sequence é avançada no seed; após exclusões os ids podem ser pulados — o front não depende de continuidade.
 - Erros: `{"timestamp","status","error","message","path"}`; `404` para inexistente, `409` para conflito (ex.: excluir turma com alunos), `400` para payload inválido.
 
 ### 4.2 CORS
@@ -121,7 +121,7 @@ public class WebConfig implements WebMvcConfigurer {
   @Override
   public void addCorsMappings(CorsRegistry registry) {
     registry.addMapping("/**")
-        .allowedOrigins("http://localhost:4200")
+        .allowedOriginPatterns("http://localhost:*", "http://127.0.0.1:*")
         .allowedMethods("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
         .allowedHeaders("*");
   }
@@ -141,6 +141,7 @@ Não usar `allowedOrigins("*")` — o front roda na 4200.
 | `/missions`    | CRUD completo + `GET /missions?_sort=order`                                                      |
 | `/sessions`    | CRUD completo                                                                                    |
 | `/settings`    | CRUD completo (na prática só `id=1`)                                                             |
+| `/dashboard`   | `GET /dashboard` (somente leitura) retorna **objeto** calculado a partir de assessments/sessions  |
 
 ### 4.4 Casos especiais — **críticos para o front**
 
@@ -208,6 +209,24 @@ de igualdade simples abaixo para equivaler ao json-server e facilitar o futuro:
 Filtros de período (`from`, `to`) também são client-side; implementar `date_gte`/`date_lte`
 é opcional.
 
+#### e) Dashboard (endpoint adicional)
+
+`dashboard.service.ts` chama `GET /dashboard` e espera um **objeto** (não array). O mock possui
+`"dashboard": { ... }` no `db.json`; a API calcula o payload em tempo real:
+
+| Campo         | Regra                                                                                     |
+| ------------- | ----------------------------------------------------------------------------------------- |
+| `id`          | fixo `1`                                                                                  |
+| `activeNow`   | `COUNT(sessions WHERE status = 'active')`                                                 |
+| `students`    | `COUNT(students)`                                                                         |
+| `avgPpm`      | média de `ppm` das 30 avaliações mais recentes                                            |
+| `avgAccuracy` | média de `accuracy` das 30 avaliações mais recentes                                       |
+| `weekBars`    | 7 dias terminando em `MAX(assessments.date)`, contagem por dia (label `dd/MM`, UTC)       |
+| `recent`      | 3 avaliações mais recentes                                                                |
+| `latestMedal` | avaliação mais recente com `grade = "10.0"` → ouro; `null` se nenhuma                     |
+
+A âncora em `MAX(date)` mantém o seed de setembro/2026 demonstrável em qualquer data de execução.
+
 ---
 
 ## 5. Modelo de dados (contrato JSON → SQL)
@@ -244,7 +263,7 @@ CREATE TABLE students (
 
 CREATE TABLE assessments (
   id           BIGSERIAL PRIMARY KEY,
-  student_id   BIGINT      NOT NULL,
+  student_id   BIGINT      NOT NULL REFERENCES students(id) ON DELETE CASCADE,
   student_name VARCHAR(120) NOT NULL,
   class_id     BIGINT      NOT NULL,
   date         TIMESTAMPTZ NOT NULL,
@@ -273,7 +292,7 @@ CREATE TABLE missions (
 
 CREATE TABLE sessions (
   id            BIGSERIAL PRIMARY KEY,
-  student_id    BIGINT      NOT NULL,
+  student_id    BIGINT      NOT NULL REFERENCES students(id) ON DELETE CASCADE,
   student_name  VARCHAR(120) NOT NULL,
   class_id      BIGINT      NOT NULL,
   class_name    VARCHAR(80)  NOT NULL,
@@ -339,9 +358,13 @@ spring:
   jackson:
     serialization:
       write-dates-as-timestamps: false
+    deserialization:
+      fail-on-unknown-properties: false
 ```
 
-Use `Instant` ou `OffsetDateTime` com `hibernate.jdbc.time_zone: UTC`.
+Use `Instant` com `@JsonFormat(pattern = "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", timezone = "UTC")`
+em cada campo: o serializer padrão do `Instant` omite `.000` quando os nanos são zero.
+Persistir/l er com `hibernate.jdbc.time_zone: UTC`.
 
 - `Student.classId` aceita `null` (aluno sem turma). Todos os demais ids são obrigatórios.
 - `Mission.items` é `string[]`.
@@ -396,6 +419,8 @@ spring:
   jackson:
     serialization:
       write-dates-as-timestamps: false
+    deserialization:
+      fail-on-unknown-properties: false
 
 logging:
   level:
@@ -499,6 +524,10 @@ public class ApiExceptionHandler {
 No `ClassService.delete`, verificar `studentRepository.existsByClassId(id)`; se `true`,
 lançar conflito (`409`). O front já bloqueia, mas a API precisa proteger a integridade.
 
+A exclusão de **aluno** cascateia no banco: `assessments.student_id` e `sessions.student_id`
+possuem `REFERENCES students(id) ON DELETE CASCADE`. Assim, remover um aluno elimina seu
+histórico sem deixar registros órfãos.
+
 ### 8.4 Ordenação segura
 
 Nunca fazer `ORDER BY ${sort}`. Use whitelist:
@@ -587,3 +616,18 @@ export const environment = {
 - Não alterar nada dentro de `admin-panel/` neste projeto além de `environment.ts`.
 - Não commitar artefatos do app Electron nem do Angular.
 - `db.json` permanece como referência histórica do contrato — não editar.
+
+---
+
+## 13. Decisões de implementação (Fase 2)
+
+- **Dashboard calculado:** `GET /dashboard` deriva os dados de `assessments` e `sessions` (sem tabela estática). Regras na §4.4e.
+- **Datas forçadas:** campos `Instant` usam `@JsonFormat` com pattern `yyyy-MM-dd'T'HH:mm:ss.SSS'Z'`; a serialização padrão omitiria `.000`.
+- **Cascade de aluno:** FKs `assessments.student_id` e `sessions.student_id` com `ON DELETE CASCADE`.
+- **Turma:** exclusão continua bloqueada com `409` quando houver alunos (`ON DELETE RESTRICT` + checagem no service).
+- **Filtros de igualdade/período:** adiados (o front filtra no cliente).
+- **CORS:** `allowedOriginPatterns("http://localhost:*", "http://127.0.0.1:*")` para tolerar 4201/127.0.0.1 em dev.
+- **`/reports`:** não implementado — `ReportsService` é código morto no front e o recurso não existe no `db.json`.
+- **Validação:** entidades usam Bean Validation; payload inválido retorna `400`, conflito de integridade `409`.
+- **Ids:** `BIGSERIAL`; ids podem ser pulados após exclusões (o front não depende de continuidade).
+- **Ambiente local:** a máquina de desenvolvimento original não tinha Docker/JDK 21/Maven; a validação usou toolchain portátil e PostgreSQL 16.16 na porta 5432. Em ambientes com Docker, usar `docker-compose.yml`.
