@@ -1,0 +1,30 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: dactilokids-api
+  datasource:
+    url: jdbc:postgresql://localhost:5432/dactilokids
+    username: dactilokids
+    password: dactilokids
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+  flyway:
+    enabled: true
+  jackson:
+    serialization:
+      write-dates-as-timestamps: false
+    deserialization:
+      fail-on-unknown-properties: false
+    time-zone: UTC
+
+logging:
+  level:
+    com.dactilokids.api: DEBUG

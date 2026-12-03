@@ -1,0 +1,13 @@
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: dactilokids
+      POSTGRES_USER: dactilokids
+      POSTGRES_PASSWORD: dactilokids
+    ports:
+      - '5432:5432'
+    volumes:
+      - dk-pg:/var/lib/postgresql/data
+volumes:
+  dk-pg:
