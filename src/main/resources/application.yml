@@ -25,6 +25,12 @@ spring:
       fail-on-unknown-properties: false
     time-zone: UTC
 
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+  api-docs:
+    path: /v3/api-docs
+
 logging:
   level:
     com.dactilokids.api: DEBUG
